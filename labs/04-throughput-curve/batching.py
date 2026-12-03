@@ -12,10 +12,10 @@ model_id="gpt2"
 #Load the tokenizer
 tokenizer=AutoTokenizer.from_pretrained(model_id)
 
-#GPT-2 has no pad token: reuse EOS. The attention mask makes sure the model never looks at it.
+#GPT-2 has no pad token: reuse EOS. The attention mask makes sure the model never looks at it
 tokenizer.pad_token=tokenizer.eos_token
-#Decoder-only models pad on the LEFT: the last column is then a real token in every row,
-#so logits[:, -1, :] is valid for everyone and new tokens append in the same column.
+#Decoder-only models pad on the LEFT: the last column is then a real token in every row
+#so logits[:, -1, :] is valid for everyone and new tokens append in the same column
 tokenizer.padding_side="left"
 
 #Load the model
@@ -53,16 +53,16 @@ def make_batch(B: int):
     #input_ids: [B, T_max], attention_mask: [B, T_max] (1 = real token, 0 = pad)
     return batch_prompts, enc.input_ids, enc.attention_mask
 
-#Batched decode loop with KV cache.
-#Every tensor carries the batch on dim 0, so one forward pass advances all B sequences by one token.
+#Batched decode loop with KV cache
+#Every tensor carries the batch on dim 0, so one forward pass advances all B sequences by one token
 def run_batched(max_new_tokens: int, input_ids: torch.Tensor, attention_mask: torch.Tensor, temperature: float):
     times=[]
     B=input_ids.shape[0]
     cache=DynamicCache()
 
-    #Position ids: GPT-2 uses learned absolute positions, so a left-padded row must still
-    #start at position 0 on its first REAL token. Count real tokens with cumsum over the mask.
-    #(Pad slots get position 0; they are masked out, so their value doesn't matter.)
+    #Position ids. GPT-2 uses learned absolute positions, so a left-padded row must still
+    #start at position 0 on its first REAL token. Count real tokens with cumsum over the mask
+    #Pad slots get position 0; they are masked out, so their value doesn't matter
     position_ids=(attention_mask.cumsum(dim=-1)-1).clamp(min=0)
 
     for i in range(max_new_tokens):
@@ -127,7 +127,7 @@ if __name__=="__main__":
     print(f"\nBatch of B={B}, padded prompt length {T_max}, "
           f"cache layer 0 keys: {tuple(cache.layers[0].keys.shape)}  [B, heads, T, head_dim]")
 
-    #Correctness check: each row of the batch must produce the same tokens as that prompt run alone
+    #Correctness check. Each row of the batch must produce the same tokens as that prompt run alone
     #(B=1, no padding). If padding / mask / positions were wrong, the shorter prompts would diverge.
     n_match=0
     for b, p in enumerate(batch_prompts):
