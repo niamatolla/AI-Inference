@@ -7,7 +7,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).parent.parent/"04-throughput-curve"))
 import batching as lab4
 
-from iteration_level_scheduling import Request, make_workload, prefill_one, decode_step
+from iteration_level_scheduling import Request, make_workload, fresh_copy, prefill_one, decode_step, run_scheduler
 
 
 #Static batching with Lab 4's run_batched. Lab 4 has no arrivals, so this loop just feeds it:
@@ -82,26 +82,53 @@ def print_metrics(name: str, m: dict):
               f"{np.percentile(x, 90):>10.1f}{np.percentile(x, 99):>10.1f}")
 
 
-if __name__=="__main__":
-    #warm-up so MPS one-time set-up is not counted
-    run_static(make_workload(4, rate=100.0, seed=1))
+#Both side by side. Last column is how many times better continuous is, so above 1 means continuous wins
+#(for throughput that's continuous/static, for latencies static/continuous)
+def print_head_to_head(ms: dict, mc: dict):
+    print(f"\n{'':22}{'static':>10}{'continuous':>12}{'cont better by':>16}")
+    print(f"{'throughput (tok/s)':22}{ms['throughput']:>10.0f}{mc['throughput']:>12.0f}{mc['throughput']/ms['throughput']:>15.2f}x")
+    for key in ["completion", "ttft", "tpot"]:
+        for p in [50, 90, 99]:
+            s=np.percentile(ms[key], p)*1e3
+            c=np.percentile(mc[key], p)*1e3
+            print(f"{key+f' p{p} (ms)':22}{s:>10.1f}{c:>12.1f}{s/c:>15.2f}x")
 
-    requests=make_workload(n=40, rate=8.0, mean_len=100, spread=80, seed=0)
-    groups, makespan=run_static(requests, batch_size=16)
+
+if __name__=="__main__":
+    #warm-up both so MPS one-time set-up is not counted
+    run_static(make_workload(4, rate=100.0, seed=1))
+    run_scheduler(make_workload(4, rate=100.0, seed=1))
+
+    #same offered load for both: same requests, same arrival times, same lengths and the same number of slots
+    n, rate, mean_len, spread, slots=40, 8.0, 100, 80, 16
+    workload=make_workload(n=n, rate=rate, mean_len=mean_len, spread=spread, seed=0)
+    print(f"\n{n} requests at {rate} req/s, lengths {mean_len}±{spread}, {slots} slots")
+
+    static_reqs=fresh_copy(workload)
+    groups, static_time=run_static(static_reqs, batch_size=slots)
+    cont_reqs=fresh_copy(workload)
+    _, cont_time=run_scheduler(cont_reqs, max_batch=slots)
+
+    ms=metrics(static_reqs, static_time)
+    mc=metrics(cont_reqs, cont_time)
+    print_metrics("static", ms)
+    print_metrics("continuous", mc)
+    print_head_to_head(ms, mc)
 
     #row-steps where a finished request was still sitting in its slot
     used=sum(needed for _, _, needed in groups)
-    total=sum(B*n for B, n, _ in groups)
-    print(f"\n{len(groups)} groups, sizes {[B for B, _, _ in groups]}, {makespan:.2f} s")
-    print(f"{1-used/total:.0%} of the row-steps were finished requests sitting in their slot")
-    print_metrics("static", metrics(requests, makespan))
+    total=sum(B*n_steps for B, n_steps, _ in groups)
+    print(f"\nstatic: {len(groups)} groups, sizes {[B for B, _, _ in groups]}, "
+          f"{1-used/total:.0%} of the row-steps were finished requests sitting in their slot")
 
-    #each request has to match its run-alone output
-    n_match=0
-    for r in requests:
-        alone=Request(r.rid, r.prompt, r.max_new_tokens)
+    #both have to match the run-alone output
+    match_s=0
+    match_c=0
+    for rs, rc in zip(static_reqs, cont_reqs):
+        alone=Request(rs.rid, rs.prompt, rs.max_new_tokens)
         b=prefill_one(alone)
         while not alone.done():
             decode_step(b)
-        n_match+=alone.tokens==r.tokens
-    print(f"{n_match}/{len(requests)} requests match their run-alone output")
+        match_s+=alone.tokens==rs.tokens
+        match_c+=alone.tokens==rc.tokens
+    print(f"run-alone match: static {match_s}/{n}, continuous {match_c}/{n}")
