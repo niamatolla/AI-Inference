@@ -1,0 +1,3 @@
+Running on cuda
+
+8/8 requests match their run-alone output
