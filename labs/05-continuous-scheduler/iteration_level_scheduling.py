@@ -191,16 +191,15 @@ def decode_step(batch: Batch):
 #Each one wants a different number of tokens, so they finish at different times
 #Output lengths are uniform in [mean_len-spread, mean_len+spread]
 #Only the spread (length variance) changes between experiments. The mean, and so the total work, stays the same
-#   spread=0  -> every request wants exactly mean_len tokens
-#   spread=90 -> lengths anywhere from 10 to 190
+#   spread=0. Every request wants exactly mean_len tokens
+#   spread=90. Lengths anywhere from 10 to 190
 def make_workload(n: int, rate: float, mean_len: int=100, spread: int=0, seed: int=0):
     assert 0<=spread<mean_len and mean_len+spread<=max_new_tokens
-    #Two separate random streams, so changing the spread never changes the arrival times
+    #Two separate random streams so changing the spread never changes the arrival times
     arrival_rng=random.Random(seed)
     length_rng=random.Random(seed+1)
 
-    #Lengths come in pairs (mean+d, mean-d). Every pair sums to 2*mean_len,
-    #so the total number of tokens is exactly the same for every spread
+    #Lengths come in pairs (mean+d, mean-d). Every pair sums to 2*mean_len, so the total number of tokens is exactly the same for every spread
     lengths=[]
     for _ in range(n//2):
         d=round(length_rng.uniform(0, 1)*spread)
@@ -219,7 +218,7 @@ def make_workload(n: int, rate: float, mean_len: int=100, spread: int=0, seed: i
     return reqs
 
 
-#A run fills in tokens and timestamps, so each scheduler needs its own untouched copy of the same workload
+#A run fills in tokens and timestamps so each scheduler needs its own untouched copy of the same workload
 def fresh_copy(requests: list):
     return [Request(r.rid, r.prompt, r.max_new_tokens, arrival=r.arrival) for r in requests]
 
