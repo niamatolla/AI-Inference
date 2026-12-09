@@ -1,6 +1,7 @@
 import sys
 import time
 from pathlib import Path
+import numpy as np
 
 #Lab 4 folder name starts with a number so it can't be imported as a package, add it to the path instead
 sys.path.insert(0, str(Path(__file__).parent.parent/"04-throughput-curve"))
@@ -58,6 +59,29 @@ def run_static(requests: list, batch_size: int=16):
     return groups, now()
 
 
+#Same metrics for both schedulers, they both fill in arrival, t_first, t_done and tokens
+def metrics(requests: list, makespan: float):
+    total_tokens=sum(len(r.tokens) for r in requests)
+    return {
+        "throughput": total_tokens/makespan,
+        #arrival to last token
+        "completion": np.array([r.t_done-r.arrival for r in requests]),
+        #arrival to first token, includes the time spent waiting in the queue
+        "ttft": np.array([r.t_first-r.arrival for r in requests]),
+        #average gap between tokens after the first one
+        "tpot": np.array([(r.t_done-r.t_first)/(len(r.tokens)-1) for r in requests if len(r.tokens)>1]),
+    }
+
+
+def print_metrics(name: str, m: dict):
+    print(f"\n{name}: throughput {m['throughput']:.0f} tok/s")
+    print(f"{'':16}{'mean':>10}{'p50':>10}{'p90':>10}{'p99':>10}")
+    for key in ["completion", "ttft", "tpot"]:
+        x=m[key]*1e3
+        print(f"{key+' (ms)':16}{x.mean():>10.1f}{np.percentile(x, 50):>10.1f}"
+              f"{np.percentile(x, 90):>10.1f}{np.percentile(x, 99):>10.1f}")
+
+
 if __name__=="__main__":
     #warm-up so MPS one-time set-up is not counted
     run_static(make_workload(4, rate=100.0, seed=1))
@@ -70,6 +94,7 @@ if __name__=="__main__":
     total=sum(B*n for B, n, _ in groups)
     print(f"\n{len(groups)} groups, sizes {[B for B, _, _ in groups]}, {makespan:.2f} s")
     print(f"{1-used/total:.0%} of the row-steps were finished requests sitting in their slot")
+    print_metrics("static", metrics(requests, makespan))
 
     #each request has to match its run-alone output
     n_match=0
