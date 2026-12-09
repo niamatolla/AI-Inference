@@ -2,6 +2,7 @@ from transformers import AutoTokenizer, AutoModelForCausalLM, DynamicCache
 import torch
 import torch.nn.functional as F
 import time
+import random
 from pathlib import Path
 from dataclasses import dataclass, field
 
@@ -59,6 +60,10 @@ class Request:
     max_new_tokens: int
     #Generated token ids. The prefill's first token included
     tokens: list=field(default_factory=list)
+    #Timing, in seconds since the start of the run
+    arrival: float=0.0         #when the request shows up
+    t_first: float|None=None   #when its first token exists (end of its prefill)
+    t_done: float|None=None    #when its last token exists
 
     def done(self):
         return len(self.tokens)>=self.max_new_tokens or (
@@ -156,7 +161,8 @@ def evict(batch: Batch):
     return batch, finished
 
 
-#One decode step for the whole batch. Wefeed each row's pending token [B, 1], get the next one
+#One decode step for the whole batch.we feed each row's pending token [B, 1], get the next one
+#Same as the decode branch of Lab 4's run_batched
 @torch.no_grad()
 def decode_step(batch: Batch):
     B=len(batch.reqs)
@@ -174,6 +180,94 @@ def decode_step(batch: Batch):
     batch.next_tok=torch.argmax(out.logits[:, -1, :], dim=-1, keepdim=True)
     for r, t in zip(batch.reqs, batch.next_tok.squeeze(1).tolist()):
         r.tokens.append(t)
+
+
+#Simulated traffic: n requests, Poisson arrivals at `rate` requests/second
+#Each one wants a different number of tokens, so they finish at different times
+def make_workload(n: int, rate: float, seed: int=0):
+    rng=random.Random(seed)
+    t=0.0
+    reqs=[]
+    for i in range(n):
+        #Time between arrivals is exponential for a Poisson process
+        t+=rng.expovariate(rate)
+        reqs.append(Request(i, prompts[i % len(prompts)], rng.randint(16, max_new_tokens), arrival=t))
+    return reqs
+
+
+#Iteration-level scheduler. The batch is rebuilt at every decode step
+#Each iteration: admit what has arrived THEN one decode step for everyone THEN evict what finished
+def run_scheduler(requests: list, max_batch: int=16):
+    queue=sorted(requests, key=lambda r: r.arrival)
+    batch=None
+    #One entry per decode step: (B, cache width T, pad fraction, step seconds)
+    steps=[]
+    t0=time.perf_counter()
+
+    def now():
+        return time.perf_counter()-t0
+
+    while queue or batch is not None:
+        #Admit every request that has arrived, while there is room
+        #Requests that arrived but find the batch full wait in the queue. That wait counts in their TTFT
+        while queue and queue[0].arrival<=now() and (batch is None or len(batch.reqs)<max_batch):
+            req=queue.pop(0)
+            #Prefill runs alone at B=1: every running request is stalled while it runs
+            new=prefill_one(req)
+            sync()
+            req.t_first=now()
+            if req.done():
+                #Finished by its first token (EOS right away). Never joins the batch
+                req.t_done=req.t_first
+                continue
+            batch=admit(batch, new)
+
+        #Nothing running: idle until the next request arrives
+        if batch is None:
+            time.sleep(max(0.0, queue[0].arrival-now()))
+            continue
+
+        #One decode step: every running request gets one token
+        B=len(batch.reqs)
+        sync()
+        start=time.perf_counter()
+        decode_step(batch)
+        sync()
+        step_time=time.perf_counter()-start
+        #Fraction of the [B, T] rectangle that is padding: wasted memory and attention work
+        pad=1-batch.mask.sum().item()/batch.mask.numel()
+        steps.append((B, batch.mask.shape[1], pad, step_time))
+
+        #Evict what finished on this step then trim columns nobody uses
+        t=now()
+        batch, finished=evict(batch)
+        for r in finished:
+            r.t_done=t
+
+    return steps, now()
+
+
+
+
+
+if __name__=="__main__":
+    #Warm-up so MPS one-time set-up is not counted
+    run_scheduler(make_workload(4, rate=100.0, seed=1))
+
+    requests=make_workload(n=40, rate=8.0, seed=0)
+    steps, makespan=run_scheduler(requests, max_batch=16)
+
+    #Correctness check: a request must produce the same tokens as when it runs alone,
+    #no matter who it shared the batch with or how much padding it got
+    n_check=8
+    n_match=0
+    for r in requests[:n_check]:
+        alone=Request(r.rid, r.prompt, r.max_new_tokens)
+        b=prefill_one(alone)
+        while not alone.done():
+            decode_step(b)
+        n_match+=alone.tokens==r.tokens
+    print(f"\n{n_match}/{n_check} requests match their run-alone output")
 
 
 
