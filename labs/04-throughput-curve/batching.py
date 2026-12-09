@@ -22,8 +22,13 @@ tokenizer.padding_side="left"
 model=AutoModelForCausalLM.from_pretrained(model_id)
 model.eval()
 
-#Move to MPS
-device=torch.device("mps" if torch.backends.mps.is_available() else "cpu")
+#Pick the GPU: CUDA (T4) or MPS (Apple Silicon), else CPU
+if torch.cuda.is_available():
+    device=torch.device("cuda")
+elif torch.backends.mps.is_available():
+    device=torch.device("mps")
+else:
+    device=torch.device("cpu")
 model.to(device)
 print(f"Running on {device}")
 
