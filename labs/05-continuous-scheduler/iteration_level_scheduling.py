@@ -189,15 +189,39 @@ def decode_step(batch: Batch):
 
 #Simulated traffic: n requests, Poisson arrivals at `rate` requests/second
 #Each one wants a different number of tokens, so they finish at different times
-def make_workload(n: int, rate: float, seed: int=0):
-    rng=random.Random(seed)
+#Output lengths are uniform in [mean_len-spread, mean_len+spread]
+#Only the spread (length variance) changes between experiments. The mean, and so the total work, stays the same
+#   spread=0  -> every request wants exactly mean_len tokens
+#   spread=90 -> lengths anywhere from 10 to 190
+def make_workload(n: int, rate: float, mean_len: int=100, spread: int=0, seed: int=0):
+    assert 0<=spread<mean_len and mean_len+spread<=max_new_tokens
+    #Two separate random streams, so changing the spread never changes the arrival times
+    arrival_rng=random.Random(seed)
+    length_rng=random.Random(seed+1)
+
+    #Lengths come in pairs (mean+d, mean-d). Every pair sums to 2*mean_len,
+    #so the total number of tokens is exactly the same for every spread
+    lengths=[]
+    for _ in range(n//2):
+        d=round(length_rng.uniform(0, 1)*spread)
+        lengths+=[mean_len+d, mean_len-d]
+    if n%2==1:
+        lengths.append(mean_len)
+    #Shuffle so a long request is not always followed by its short partner
+    length_rng.shuffle(lengths)
+
     t=0.0
     reqs=[]
     for i in range(n):
         #Time between arrivals is exponential for a Poisson process
-        t+=rng.expovariate(rate)
-        reqs.append(Request(i, prompts[i % len(prompts)], rng.randint(16, max_new_tokens), arrival=t))
+        t+=arrival_rng.expovariate(rate)
+        reqs.append(Request(i, prompts[i % len(prompts)], lengths[i], arrival=t))
     return reqs
+
+
+#A run fills in tokens and timestamps, so each scheduler needs its own untouched copy of the same workload
+def fresh_copy(requests: list):
+    return [Request(r.rid, r.prompt, r.max_new_tokens, arrival=r.arrival) for r in requests]
 
 
 #Iteration-level scheduler. The batch is rebuilt at every decode step
@@ -259,7 +283,7 @@ if __name__=="__main__":
     #Warm-up so MPS one-time set-up is not counted
     run_scheduler(make_workload(4, rate=100.0, seed=1))
 
-    requests=make_workload(n=40, rate=8.0, seed=0)
+    requests=make_workload(n=40, rate=8.0, mean_len=100, spread=80, seed=0)
     steps, makespan=run_scheduler(requests, max_batch=16)
 
     #Correctness check: a request must produce the same tokens as when it runs alone,
