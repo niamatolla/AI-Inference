@@ -1,4 +1,6 @@
 import sys
+import csv
+import json
 import time
 from pathlib import Path
 from dataclasses import dataclass, field
@@ -150,3 +152,69 @@ def print_summary(name: str, m: dict):
         x=m[key]*1e3
         print(f"{key+' (ms)':16}{x.mean():>10.1f}{np.percentile(x, 50):>10.1f}"
               f"{np.percentile(x, 90):>10.1f}{np.percentile(x, 99):>10.1f}{x.max():>10.1f}")
+
+
+#One row per request with the numbers that matter, all in ms
+def per_request(rec: Recorder):
+    rows=[]
+    for t in rec.traces.values():
+        g=gaps(t)
+        rows.append({
+            "rid": t.rid,
+            "n_tokens": len(t.token_times),
+            "arrival_ms": t.arrival*1e3,
+            "queue_ms": (t.t_prefill-t.arrival)*1e3,
+            "prefill_ms": (t.t_first-t.t_prefill)*1e3,
+            "ttft_ms": (t.t_first-t.arrival)*1e3,
+            "tpot_ms": g.mean()*1e3 if len(g) else None,
+            "max_gap_ms": g.max()*1e3 if len(g) else None,
+            "completion_ms": (t.t_done-t.arrival)*1e3,
+        })
+        #3 decimals is microseconds, so more would just be noise
+        rows[-1]={k: round(v, 3) if isinstance(v, float) else v for k, v in rows[-1].items()}
+    return rows
+
+
+#The JSON keeps every token time, so any plot can be redrawn later without rerunning
+#The CSV is the short version that opens in a spreadsheet
+def save(rec: Recorder, s: dict, config: dict, makespan: float):
+    out_dir=Path(__file__).parent/"results"
+    out_dir.mkdir(exist_ok=True)
+    name=f"traces_{ils.device.type}"
+    rows=per_request(rec)
+
+    summary={k: {"mean": float(v.mean()*1e3), **{f"p{p}": float(np.percentile(v, p)*1e3) for p in (50, 90, 99)},
+                 "max": float(v.max()*1e3)}
+             for k, v in s.items() if k!="throughput"}
+    data={
+        "device": ils.device.type,
+        "config": config,
+        "makespan_s": makespan,
+        "throughput_tok_s": s["throughput"],
+        "summary_ms": summary,
+        "requests": rows,
+        "traces": [{"rid": t.rid, "arrival": t.arrival, "t_prefill": t.t_prefill,
+                    "token_times": t.token_times, "t_done": t.t_done} for t in rec.traces.values()],
+    }
+    (out_dir/f"{name}.json").write_text(json.dumps(data, indent=2))
+
+    with open(out_dir/f"{name}.csv", "w", newline="") as f:
+        w=csv.DictWriter(f, fieldnames=list(rows[0]))
+        w.writeheader()
+        w.writerows(rows)
+    print(f"\nSaved {out_dir/name}.json and .csv")
+
+
+if __name__=="__main__":
+    #The warm up run keeps MPS set up out of the timing
+    ils.run_scheduler(ils.make_workload(4, rate=100.0, seed=1))
+
+    #Same load as Lab 5, so the numbers line up with its results
+    config={"n": 40, "rate": 8.0, "mean_len": 100, "spread": 80, "seed": 0, "max_batch": 16}
+    reqs=ils.make_workload(n=config["n"], rate=config["rate"], mean_len=config["mean_len"],
+                           spread=config["spread"], seed=config["seed"])
+    rec, steps, makespan=run_measured(reqs, max_batch=config["max_batch"])
+
+    s=summarize(rec, makespan)
+    print_summary(f"continuous on {ils.device.type}", s)
+    save(rec, s, config, makespan)
