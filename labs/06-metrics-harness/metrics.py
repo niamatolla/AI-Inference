@@ -2,6 +2,7 @@ import sys
 import time
 from pathlib import Path
 from dataclasses import dataclass, field
+import numpy as np
 
 # Adding the Lab 5 folder to the Python path so we can import its modules
 sys.path.insert(0, str(Path(__file__).parent.parent/"05-continuous-scheduler"))
@@ -110,3 +111,42 @@ def run_measured(requests: list, max_batch: int=16):
     finally:
         uninstrument()
     return rec, steps, makespan
+
+
+#The time between one token and the next, so a request with n tokens has n-1 gaps
+def gaps(t: Trace):
+    return np.diff(t.token_times)
+
+
+#Lab 5 only had the average gap per request. Here every single gap is kept too,
+#so a stall caused by someone else's prefill shows up instead of being averaged away
+def summarize(rec: Recorder, makespan: float):
+    traces=list(rec.traces.values())
+    #A request with one token has no gaps, so it has no TPOT either
+    multi=[t for t in traces if len(t.token_times)>1]
+    return {
+        "throughput": sum(len(t.token_times) for t in traces)/makespan,
+        #arrival to first token. It is the sum of the two rows below it
+        "ttft": np.array([t.t_first-t.arrival for t in traces]),
+        #time spent in the queue, which grows when the batch is full or a prefill is already running
+        "queue": np.array([t.t_prefill-t.arrival for t in traces]),
+        #its own prefill at B=1
+        "prefill": np.array([t.t_first-t.t_prefill for t in traces]),
+        #average gap per request, same as Lab 5's tpot
+        "tpot": np.array([gaps(t).mean() for t in multi]),
+        #every gap from every request in one pile. Long requests have more gaps, so they count more here than in tpot
+        "gap": np.concatenate([gaps(t) for t in multi]) if multi else np.array([]),
+        #the worst gap each request saw
+        "max_gap": np.array([gaps(t).max() for t in multi]),
+        #arrival to leaving the batch
+        "completion": np.array([t.t_done-t.arrival for t in traces]),
+    }
+
+
+def print_summary(name: str, m: dict):
+    print(f"\n{name}: throughput {m['throughput']:.0f} tok/s, {len(m['gap'])} gaps")
+    print(f"{'':16}{'mean':>10}{'p50':>10}{'p90':>10}{'p99':>10}{'max':>10}")
+    for key in ["ttft", "queue", "prefill", "tpot", "gap", "max_gap", "completion"]:
+        x=m[key]*1e3
+        print(f"{key+' (ms)':16}{x.mean():>10.1f}{np.percentile(x, 50):>10.1f}"
+              f"{np.percentile(x, 90):>10.1f}{np.percentile(x, 99):>10.1f}{x.max():>10.1f}")
