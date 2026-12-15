@@ -120,6 +120,22 @@ def gaps(t: Trace):
     return np.diff(t.token_times)
 
 
+#The SLA every request is held to, picked from what the T4 did in Lab 5
+#A bare prefill took about 20 ms, so 200 ms leaves room for a short wait but not a growing queue
+SLA_TTFT=0.200
+#Light load TPOT was about 12 ms, so 25 ms leaves room for prefill stalls and is still faster than anyone reads
+SLA_TPOT=0.025
+
+
+#A request passes only if its own TTFT and TPOT are both under the SLA
+#A request with one token has no TPOT, so only its TTFT counts
+def meets_sla(t: Trace, ttft_max: float=SLA_TTFT, tpot_max: float=SLA_TPOT):
+    if t.t_first-t.arrival>=ttft_max:
+        return False
+    g=gaps(t)
+    return len(g)==0 or g.mean()<tpot_max
+
+
 #Lab 5 only had the average gap per request. Here every single gap is kept too,
 #so a stall caused by someone else's prefill shows up instead of being averaged away
 def summarize(rec: Recorder, makespan: float):
