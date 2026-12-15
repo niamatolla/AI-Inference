@@ -120,7 +120,7 @@ def gaps(t: Trace):
     return np.diff(t.token_times)
 
 
-#The SLA every request is held to, picked from what the T4 did in Lab 5
+#The SLA every request is held to, is picked from what the T4 did in Lab 5
 #A bare prefill took about 20 ms, so 200 ms leaves room for a short wait but not a growing queue
 SLA_TTFT=0.200
 #Light load TPOT was about 12 ms, so 25 ms leaves room for prefill stalls and is still faster than anyone reads
@@ -133,17 +133,37 @@ def meets_sla(t: Trace, ttft_max: float=SLA_TTFT, tpot_max: float=SLA_TPOT):
     if t.t_first-t.arrival>=ttft_max:
         return False
     g=gaps(t)
-    return len(g)==0 or g.mean()<tpot_max
+    #numpy gives back its own bool, which json can't save
+    return bool(len(g)==0 or g.mean()<tpot_max)
+
+
+#How many of these traces' tokens came out between t0 and t1
+def tokens_in(traces: list, t0: float, t1: float):
+    return int(sum(np.sum((np.array(t.token_times)>=t0)&(np.array(t.token_times)<=t1)) for t in traces))
 
 
 #Lab 5 only had the average gap per request. Here every single gap is kept too,
 #so a stall caused by someone else's prefill shows up instead of being averaged away
-def summarize(rec: Recorder, makespan: float):
-    traces=list(rec.traces.values())
+#start skips the warm up, where the first requests find an empty GPU and pass for free
+#The window always runs to the end, since the requests that fail are mostly the ones served after arrivals stop
+def summarize(rec: Recorder, makespan: float, start: float=0.0,
+              ttft_max: float=SLA_TTFT, tpot_max: float=SLA_TPOT):
+    #Our clock starts a few microseconds before Lab 5's, so inf makes sure the last token counts
+    t0, t1, span=start, np.inf, makespan-start
+    everyone=list(rec.traces.values())
+    ok=[t for t in everyone if meets_sla(t, ttft_max, tpot_max)]
+    #Latency is judged on the requests that arrived inside the window
+    traces=[t for t in everyone if t.arrival>=t0]
     #A request with one token has no gaps, so it has no TPOT either
     multi=[t for t in traces if len(t.token_times)>1]
     return {
-        "throughput": sum(len(t.token_times) for t in traces)/makespan,
+        "window": (start, makespan),
+        "sla": (ttft_max, tpot_max),
+        "throughput": tokens_in(everyone, t0, t1)/span,
+        #Same tokens as throughput but only from requests that met the SLA, so it can never be higher
+        "goodput": tokens_in(ok, t0, t1)/span,
+        "n_req": len(traces),
+        "n_ok": sum(meets_sla(t, ttft_max, tpot_max) for t in traces),
         #arrival to first token. It is the sum of the two rows below it
         "ttft": np.array([t.t_first-t.arrival for t in traces]),
         #time spent in the queue, which grows when the batch is full or a prefill is already running
@@ -162,21 +182,32 @@ def summarize(rec: Recorder, makespan: float):
 
 
 def print_summary(name: str, m: dict):
-    print(f"\n{name}: throughput {m['throughput']:.0f} tok/s, {len(m['gap'])} gaps")
-    print(f"{'':16}{'mean':>10}{'p50':>10}{'p90':>10}{'p99':>10}{'max':>10}")
+    ttft_max, tpot_max=m["sla"]
+    print(f"\n{name}: throughput {m['throughput']:.0f} tok/s, {len(m['gap'])} gaps, "
+          f"window {m['window'][0]:.1f} to {m['window'][1]:.1f} s")
+    print(f"SLA TTFT < {ttft_max*1e3:.0f} ms and TPOT < {tpot_max*1e3:.0f} ms: "
+          f"{m['n_ok']}/{m['n_req']} requests pass, goodput {m['goodput']:.0f} tok/s "
+          f"({m['goodput']/m['throughput']*100:.0f}% of throughput)")
+    #The p95 version of the SLA, for the run as a whole
+    p_ttft, p_tpot=np.percentile(m["ttft"], 95), np.percentile(m["tpot"], 95)
+    verdict="meets" if p_ttft<ttft_max and p_tpot<tpot_max else "misses"
+    print(f"p95 TTFT {p_ttft*1e3:.0f} ms, p95 TPOT {p_tpot*1e3:.1f} ms, so the run {verdict} the p95 SLA")
+
+    print(f"{'':16}{'mean':>10}{'p50':>10}{'p90':>10}{'p95':>10}{'p99':>10}{'max':>10}")
     for key in ["ttft", "queue", "prefill", "tpot", "gap", "max_gap", "completion"]:
         x=m[key]*1e3
-        print(f"{key+' (ms)':16}{x.mean():>10.1f}{np.percentile(x, 50):>10.1f}"
-              f"{np.percentile(x, 90):>10.1f}{np.percentile(x, 99):>10.1f}{x.max():>10.1f}")
+        print(f"{key+' (ms)':16}{x.mean():>10.1f}"+"".join(f"{np.percentile(x, p):>10.1f}" for p in (50, 90, 95, 99))
+              +f"{x.max():>10.1f}")
 
 
 #One row per request with the numbers that matter, all in ms
-def per_request(rec: Recorder):
+def per_request(rec: Recorder, ttft_max: float=SLA_TTFT, tpot_max: float=SLA_TPOT):
     rows=[]
     for t in rec.traces.values():
         g=gaps(t)
         rows.append({
             "rid": t.rid,
+            "sla_ok": meets_sla(t, ttft_max, tpot_max),
             "n_tokens": len(t.token_times),
             "arrival_ms": t.arrival*1e3,
             "queue_ms": (t.t_prefill-t.arrival)*1e3,
@@ -197,16 +228,22 @@ def save(rec: Recorder, s: dict, config: dict, makespan: float):
     out_dir=Path(__file__).parent/"results"
     out_dir.mkdir(exist_ok=True)
     name=f"traces_{ils.device.type}"
-    rows=per_request(rec)
+    rows=per_request(rec, *s["sla"])
 
-    summary={k: {"mean": float(v.mean()*1e3), **{f"p{p}": float(np.percentile(v, p)*1e3) for p in (50, 90, 99)},
+    #Only the latency arrays go in here, the single numbers are saved on their own below
+    summary={k: {"mean": float(v.mean()*1e3), **{f"p{p}": float(np.percentile(v, p)*1e3) for p in (50, 90, 95, 99)},
                  "max": float(v.max()*1e3)}
-             for k, v in s.items() if k!="throughput"}
+             for k, v in s.items() if isinstance(v, np.ndarray)}
     data={
         "device": ils.device.type,
         "config": config,
         "makespan_s": makespan,
+        "window_s": list(s["window"]),
+        "sla_ms": {"ttft": s["sla"][0]*1e3, "tpot": s["sla"][1]*1e3},
         "throughput_tok_s": s["throughput"],
+        "goodput_tok_s": s["goodput"],
+        "n_req": s["n_req"],
+        "n_ok": s["n_ok"],
         "summary_ms": summary,
         "requests": rows,
         "traces": [{"rid": t.rid, "arrival": t.arrival, "t_prefill": t.t_prefill,
