@@ -124,10 +124,10 @@ def gaps(t: Trace):
 PCTS=(50, 95, 99)
 
 
-#The SLA every request is held to, is picked from what the T4 did in Lab 5
-#A bare prefill took about 20 ms, so 200 ms leaves room for a short wait but not a growing queue
+#The SLA every request is held to, picked from the T4 sweep at 8 req/s where the T4 keeps up fine
+#The worst TTFT there was 95 ms, so 200 ms leaves room for bursts but not for a queue that keeps growing
 SLA_TTFT=0.200
-#Light load TPOT was about 12 ms, so 25 ms leaves room for prefill stalls and is still faster than anyone reads
+#TPOT p95 there was 13.6 ms, so 25 ms is about 2x that and still faster than anyone reads
 SLA_TPOT=0.025
 
 

@@ -10,10 +10,9 @@ ils=m.ils
 device=ils.device.type
 
 #Rates below, around and well past what each GPU can serve
-#The T4 does about 1,300 tok/s, so 13 req/s of 100 tokens fills it. The M1 fills at about 4
-#The rates are packed close around that point, so the sweet spot lands on a rate we actually ran
+#Lab 5 made the T4 look like 1,300 tok/s, so the rates are packed around 13 req/s. The sweep showed it tops out
+#around 1,130 tok/s, so it fills at about 11. The M1 fills at about 4
 RATES={"cuda": [4, 8, 10, 12, 13, 14, 15, 16, 20, 28, 40], "mps": [1, 2, 3, 4, 6, 8, 12]}
-#Same rule as metrics.py (10x a bare prefill, about 2x the light load TPOT)
 #The M1 one is only there so the code can be tried locally, the real numbers come from the T4
 SLA={"cuda": (m.SLA_TTFT, m.SLA_TPOT), "mps": (0.200, 0.050)}
 
@@ -71,8 +70,14 @@ def analyze(data: dict, ttft_max: float, tpot_max: float, start: float):
 
 
 #The rate with the most goodput. Past it more traffic only adds requests that miss the SLA
-def sweet_spot(rows: list):
+def goodput_peak(rows: list):
     return max(rows, key=lambda r: r["goodput"])
+
+
+#The peak can still leave a lot of users out, so the sweet spot is the busiest rate that still meets the p95 SLA
+def sweet_spot(rows: list, ttft_max: float, tpot_max: float):
+    ok=[r for r in rows if r["ttft_p95"]<ttft_max and r["tpot_p95"]<tpot_max]
+    return max(ok, key=lambda r: r["rate"]) if ok else None
 
 
 def print_table(rows: list, ttft_max: float, tpot_max: float):
@@ -84,8 +89,13 @@ def print_table(rows: list, ttft_max: float, tpot_max: float):
         print(f"{r['rate']:>5g} {r['offered']:>9.0f} {r['throughput']:>11.0f} {r['goodput']:>9.0f} {r['pass']:>6.0%}   "
               +"".join(f"{r[f'ttft_p{p}']*1e3:>8.0f}" for p in m.PCTS)+"   "
               +"".join(f"{r[f'tpot_p{p}']*1e3:>8.1f}" for p in m.PCTS))
-    best=sweet_spot(rows)
-    print(f"sweet spot: {best['rate']:g} req/s, goodput {best['goodput']:.0f} tok/s, {best['pass']:.0%} of requests pass")
+    peak, best=goodput_peak(rows), sweet_spot(rows, ttft_max, tpot_max)
+    print(f"goodput peak: {peak['rate']:g} req/s, goodput {peak['goodput']:.0f} tok/s, {peak['pass']:.0%} of requests pass")
+    if best:
+        print(f"sweet spot:   {best['rate']:g} req/s, goodput {best['goodput']:.0f} tok/s, {best['pass']:.0%} of requests pass "
+              f"(busiest rate that meets the p95 SLA)")
+    else:
+        print("sweet spot:   no rate meets the p95 SLA")
 
 
 #Names each line at its last point. Labels closer than 6% of the panel height get pushed up, so they never overlap
@@ -117,9 +127,12 @@ def plot(rows: list, data: dict, ttft_max: float, tpot_max: float, png_path: Pat
     top=max(max(r["throughput"] for r in rows)*1.4, rows[0]["offered"]*1.1)
     ax.set_ylim(0, top)
     #The label goes in the title, since the lines crowd the space next to the peak
-    best=sweet_spot(rows)
-    ax.axvline(best["rate"], color=gray, linestyle=":", linewidth=1.5)
-    ax.set_title(f"Throughput vs goodput (sweet spot {best['rate']:g} req/s, {best['goodput']:.0f} tok/s)", loc="left")
+    best=sweet_spot(rows, ttft_max, tpot_max)
+    if best:
+        ax.axvline(best["rate"], color=gray, linestyle=":", linewidth=1.5)
+        ax.set_title(f"Throughput vs goodput (sweet spot {best['rate']:g} req/s, {best['goodput']:.0f} tok/s)", loc="left")
+    else:
+        ax.set_title("Throughput vs goodput (no rate meets the p95 SLA)", loc="left")
     ax.set_ylabel("tokens / sec")
     #The lines are named at their ends, so there is no legend on this panel
     ax.annotate("throughput", (x[-1], rows[-1]["throughput"]), xytext=(6, 0), textcoords="offset points",
