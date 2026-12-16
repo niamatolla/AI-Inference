@@ -3,6 +3,7 @@ import argparse
 from pathlib import Path
 import numpy as np
 import matplotlib.pyplot as plt
+from matplotlib.transforms import blended_transform_factory, offset_copy
 import metrics as m
 
 ils=m.ils
@@ -65,8 +66,7 @@ def analyze(data: dict, ttft_max: float, tpot_max: float, start: float):
                      "throughput": s["throughput"],
                      "goodput": s["goodput"],
                      "pass": s["n_ok"]/s["n_req"],
-                     "ttft_p95": float(np.percentile(s["ttft"], 95)),
-                     "tpot_p95": float(np.percentile(s["tpot"], 95))})
+                     **{f"{k}_p{p}": float(np.percentile(s[k], p)) for k in ("ttft", "tpot") for p in m.PCTS}})
     return rows
 
 
@@ -77,13 +77,29 @@ def sweet_spot(rows: list):
 
 def print_table(rows: list, ttft_max: float, tpot_max: float):
     print(f"\nSLA TTFT < {ttft_max*1e3:.0f} ms and TPOT < {tpot_max*1e3:.0f} ms")
-    print(f"{'rate':>5} {'offered':>9} {'throughput':>11} {'goodput':>9} {'pass':>6} {'p95 TTFT':>10} {'p95 TPOT':>10}")
-    print(f"{'req/s':>5} {'tok/s':>9} {'tok/s':>11} {'tok/s':>9} {'':>6} {'ms':>10} {'ms':>10}")
+    pcts="".join(f"{'p'+str(p):>8}" for p in m.PCTS)
+    print(f"{'rate':>5} {'offered':>9} {'throughput':>11} {'goodput':>9} {'pass':>6}   {'TTFT (ms)':^24}   {'TPOT (ms)':^24}")
+    print(f"{'req/s':>5} {'tok/s':>9} {'tok/s':>11} {'tok/s':>9} {'':>6}   {pcts}   {pcts}")
     for r in rows:
-        print(f"{r['rate']:>5} {r['offered']:>9.0f} {r['throughput']:>11.0f} {r['goodput']:>9.0f} {r['pass']:>6.0%} "
-              f"{r['ttft_p95']*1e3:>10.0f} {r['tpot_p95']*1e3:>10.1f}")
+        print(f"{r['rate']:>5g} {r['offered']:>9.0f} {r['throughput']:>11.0f} {r['goodput']:>9.0f} {r['pass']:>6.0%}   "
+              +"".join(f"{r[f'ttft_p{p}']*1e3:>8.0f}" for p in m.PCTS)+"   "
+              +"".join(f"{r[f'tpot_p{p}']*1e3:>8.1f}" for p in m.PCTS))
     best=sweet_spot(rows)
     print(f"sweet spot: {best['rate']:g} req/s, goodput {best['goodput']:.0f} tok/s, {best['pass']:.0%} of requests pass")
+
+
+#Names each line at its last point. Labels closer than 6% of the panel height get pushed up, so they never overlap
+def label_ends(ax, x_end: float, items: list):
+    lo, hi=ax.get_ylim()
+    log=ax.get_yscale()=="log"
+    frac=(lambda y: (np.log10(y)-np.log10(lo))/(np.log10(hi)-np.log10(lo))) if log else (lambda y: (y-lo)/(hi-lo))
+    #x is in data units and y in panel height, so the gap check works on log and linear panels alike
+    tr=offset_copy(blended_transform_factory(ax.transData, ax.transAxes), fig=ax.figure, x=6, y=0, units="points")
+    last=None
+    for text, y in sorted(items, key=lambda it: it[1]):
+        pos=frac(y) if last is None else max(frac(y), last+0.06)
+        ax.text(x_end, pos, text, transform=tr, va="center", fontsize=9, color="#333333")
+        last=pos
 
 
 def plot(rows: list, data: dict, ttft_max: float, tpot_max: float, png_path: Path):
@@ -116,10 +132,14 @@ def plot(rows: list, data: dict, ttft_max: float, tpot_max: float, png_path: Pat
                 ha="left", va="top", fontsize=9, color="#666666")
 
     #TTFT goes from milliseconds to seconds once the queue builds, so a log scale keeps both readable
-    panels=[(axes[1], "ttft_p95", ttft_max, "p95 time to first token", True),
-            (axes[2], "tpot_p95", tpot_max, "p95 time per output token", False)]
+    #p50 is the typical request and p99 is the unlucky one, so the space between them is the tail
+    panels=[(axes[1], "ttft", ttft_max, "Time to first token", True),
+            (axes[2], "tpot", tpot_max, "Time per output token", False)]
+    styles={50: "-", 95: "--", 99: ":"}
     for ax, key, limit, title, log in panels:
-        ax.plot(x, [r[key]*1e3 for r in rows], color=blue, marker="o", linewidth=2, markersize=7)
+        for p in m.PCTS:
+            ax.plot(x, [r[f"{key}_p{p}"]*1e3 for r in rows], color=blue, linestyle=styles[p], marker="o",
+                    linewidth=2, markersize=5)
         ax.axhline(limit*1e3, color=gray, linestyle="--", linewidth=1.5)
         #At the right edge the points are far above the SLA, so the label never sits on one
         ax.annotate(f"SLA {limit*1e3:.0f} ms", (0.99, limit*1e3), xycoords=("axes fraction", "data"),
@@ -130,6 +150,8 @@ def plot(rows: list, data: dict, ttft_max: float, tpot_max: float, png_path: Pat
             ax.set_yscale("log")
         else:
             ax.set_ylim(bottom=0)
+        #The labels go on last, once the scale and limits are set
+        label_ends(ax, x[-1], [(f"p{p}", rows[-1][f"{key}_p{p}"]*1e3) for p in m.PCTS])
 
     for ax in axes:
         ax.set_xlabel("request rate (req/s)")

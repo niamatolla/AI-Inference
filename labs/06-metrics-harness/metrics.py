@@ -120,6 +120,10 @@ def gaps(t: Trace):
     return np.diff(t.token_times)
 
 
+#Latency is always reported as these percentiles, never a mean, since a mean hides the slow tail
+PCTS=(50, 95, 99)
+
+
 #The SLA every request is held to, is picked from what the T4 did in Lab 5
 #A bare prefill took about 20 ms, so 200 ms leaves room for a short wait but not a growing queue
 SLA_TTFT=0.200
@@ -193,11 +197,10 @@ def print_summary(name: str, m: dict):
     verdict="meets" if p_ttft<ttft_max and p_tpot<tpot_max else "misses"
     print(f"p95 TTFT {p_ttft*1e3:.0f} ms, p95 TPOT {p_tpot*1e3:.1f} ms, so the run {verdict} the p95 SLA")
 
-    print(f"{'':16}{'mean':>10}{'p50':>10}{'p90':>10}{'p95':>10}{'p99':>10}{'max':>10}")
+    print(f"{'':16}"+"".join(f"{'p'+str(p):>10}" for p in PCTS)+f"{'max':>10}")
     for key in ["ttft", "queue", "prefill", "tpot", "gap", "max_gap", "completion"]:
         x=m[key]*1e3
-        print(f"{key+' (ms)':16}{x.mean():>10.1f}"+"".join(f"{np.percentile(x, p):>10.1f}" for p in (50, 90, 95, 99))
-              +f"{x.max():>10.1f}")
+        print(f"{key+' (ms)':16}"+"".join(f"{np.percentile(x, p):>10.1f}" for p in PCTS)+f"{x.max():>10.1f}")
 
 
 #One row per request with the numbers that matter, all in ms
@@ -231,8 +234,7 @@ def save(rec: Recorder, s: dict, config: dict, makespan: float):
     rows=per_request(rec, *s["sla"])
 
     #Only the latency arrays go in here, the single numbers are saved on their own below
-    summary={k: {"mean": float(v.mean()*1e3), **{f"p{p}": float(np.percentile(v, p)*1e3) for p in (50, 90, 95, 99)},
-                 "max": float(v.max()*1e3)}
+    summary={k: {**{f"p{p}": float(np.percentile(v, p)*1e3) for p in PCTS}, "max": float(v.max()*1e3)}
              for k, v in s.items() if isinstance(v, np.ndarray)}
     data={
         "device": ils.device.type,
