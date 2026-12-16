@@ -1,0 +1,6 @@
+Running on cuda
+traces: 40 requests in order, t_first and t_done within 1 ms of Lab 5, 4000 stamps = 40 prefills + 3960 decode tokens
+tokens: 40/40 requests match the run without wrappers
+overhead over 3 pairs of runs:
+   median decode step  plain 11.51 ms  measured 11.44 ms  (-0.6%)
+   median makespan     plain 7.92 s   measured 7.90 s   (-0.3%)

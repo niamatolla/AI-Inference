@@ -113,7 +113,8 @@ def plot(rows: list, data: dict, ttft_max: float, tpot_max: float, png_path: Pat
     ax.plot(x, [r["offered"] for r in rows], color=gray, linestyle="--", linewidth=1.5)
     ax.plot(x, [r["throughput"] for r in rows], color=blue, marker="o", linewidth=2, markersize=7)
     ax.plot(x, [r["goodput"] for r in rows], color=orange, marker="s", linewidth=2, markersize=7)
-    top=max(r["throughput"] for r in rows)*1.4
+    #Tall enough that at least the first offered point shows, so the offered line always has a label spot
+    top=max(max(r["throughput"] for r in rows)*1.4, rows[0]["offered"]*1.1)
     ax.set_ylim(0, top)
     #The label goes in the title, since the lines crowd the space next to the peak
     best=sweet_spot(rows)
