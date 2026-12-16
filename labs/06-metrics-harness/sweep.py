@@ -204,4 +204,8 @@ if __name__=="__main__":
     tpot_max=a.tpot/1e3 if a.tpot else tpot_max
     rows=analyze(data, ttft_max, tpot_max, a.start)
     print_table(rows, ttft_max, tpot_max)
-    plot(rows, data, ttft_max, tpot_max, path.with_suffix(".png"))
+    #Another SLA gets its own png, so trying one never overwrites the main plot
+    png=path.with_suffix(".png")
+    if a.ttft or a.tpot:
+        png=path.with_name(f"{path.stem}_ttft{ttft_max*1e3:g}_tpot{tpot_max*1e3:g}.png")
+    plot(rows, data, ttft_max, tpot_max, png)
