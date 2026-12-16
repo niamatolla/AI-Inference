@@ -15,8 +15,9 @@ A series of from-scratch experiments into how large language models actually run
 | 3 | [KV Cache](labs/03-kv-cache/) | Added a KV cache to the hand-written loop (passing past_key_values back each step), timed cached vs uncached decode side by side, and measured the cache size from its tensors and from the formula | Decode stays flat at ~16 ms per token (4.1× faster by token 200), paid for with 72 KB of memory per token (FP32) |
 | 4 | [Batching and the Throughput vs Latency Curve](labs/04-throughput-curve/) | Batched B prompts into one KV-cache decode loop (left padding, attention mask, position ids), checked every row against its single-prompt run, then swept B = 1 to 256 and compared the curve with the Lab 2 roofline | Up to B = 8 batching is nearly free (5.5× throughput for 1.5× latency); the knee comes at B ≈ 8 to 16, far before the B ≈ 90 the roofline predicts |
 | 5 | [Continuous Batching](labs/05-continuous-scheduler/) | Built an iteration level scheduler around the Lab 4 model that admits, decodes and evicts every step (padding and trimming the KV cache as requests come and go), checked every request against its solo run, then raced it against Lab 4's static batching on the same random traffic while sweeping how uneven the output lengths are, on the M1 and the T4 | With equal lengths they tie; at 100 ± 90 tokens static batching wastes 44% of its slots, and continuous batching gets 1.5× the throughput and 7× faster p90 time to first token (M1) |
+| 6 | [Metrics Harness and Goodput](labs/06-metrics-harness/) | Wrapped Lab 5's scheduler to timestamp every token without changing it, reported TTFT and TPOT as p50 / p95 / p99, picked an SLA from the T4's own numbers, then swept the request rate on the T4 and compared throughput with goodput (tokens from requests that met the SLA) | Throughput flattens at ~1,130 tok/s while goodput peaks and collapses to 2 tok/s at 40 req/s; the busiest rate that meets the SLA (TTFT < 200 ms, TPOT < 25 ms) is 8 req/s, 701 tok/s with every request passing |
 
-*More labs coming: GPU profiling, quantization, FlashAttention*
+*More labs coming: GPU profiling, quantization, FlashAttention, speculative decoding* 
 
 ## Highlights
 
@@ -92,6 +93,24 @@ A series of from-scratch experiments into how large language models actually run
 - **Waiting time is the big win:** static's time to first token climbs with uneven lengths because new requests wait for a whole batch. Continuous stays flat. On the faster T4 (lightly loaded at the same traffic) no request ever waits, while static still makes them wait up to 1.9 s.
 - **The cost:** every new request is prefilled on its own and pauses everyone else, so time per token is worse (35 vs 26 ms on the M1). That's the problem chunked prefill solves, and the leftover KV cache padding is the waste PagedAttention removes.
 
+### Lab 6: Metrics Harness and Goodput
+
+![Throughput vs goodput as the request rate goes up, T4](labs/06-metrics-harness/results/rate_sweep_cuda.png)
+
+| Request rate | Throughput | Goodput | Requests that meet the SLA | p95 time to first token |
+|---|---|---|---|---|
+| 4 req/s | 359 tok/s | 359 tok/s | 100% | 22 ms |
+| **8 req/s** | **701 tok/s** | **701 tok/s** | **100%** | 27 ms |
+| 10 req/s | 908 tok/s | 727 tok/s | 79% | 440 ms |
+| 14 req/s | 1,106 tok/s | 125 tok/s | 9% | 3.2 s |
+| 40 req/s | 1,148 tok/s | 2 tok/s | 0% | 46.7 s |
+
+- **Measure without touching:** the harness swaps Lab 5's prefill, decode and evict functions for timed versions and puts them back after the run, so the scheduler code never changes. Checked on the M1 and the T4: same tokens, traces within 1 ms of Lab 5's own times, no measurable overhead.
+- **Percentiles, not means:** TTFT and TPOT are reported as p50, p95 and p99, and every single gap between tokens is kept. That showed something a per-request average hides: TPOT looked smooth on the T4 (p99 13.7 ms), but the typical request's worst gap was 26 ms, a decode step stuck behind someone else's prefill.
+- **An SLA from the hardware's own numbers:** TTFT < 200 ms (about 2× the worst TTFT when the T4 keeps up easily) and TPOT < 25 ms (about 2× a normal step). Goodput counts only the tokens of requests that met both.
+- **Throughput can't tell a healthy server from a broken one:** past the T4's limit (about 1,130 tok/s), throughput stays flat while the queue grows and goodput collapses. At 40 req/s the T4 is busier than ever, and almost nobody gets an answer in time.
+- **The sweet spot is below full capacity:** goodput peaks at 10 req/s, but 1 in 5 users misses the SLA there. The busiest rate that meets the SLA for everyone is 8 req/s, so the honest operating point leaves about 25% headroom for random bursts. Every failure was a slow first token: with the batch capped at 16, extra traffic waits in the queue and the stream itself stays fast.
+
 ## Repository layout
 
 ```
@@ -119,13 +138,21 @@ A series of from-scratch experiments into how large language models actually run
 │   │   ├── batching.py              # batched decode loop + check against single runs
 │   │   ├── sweep.py                 # sweep B, throughput and TPOT, roofline overlay
 │   │   └── results/                 # throughput/TPOT plot and terminal output
-│   └── 05-continuous-scheduler/
-│       ├── README.md                       # how the scheduler works, M1 and T4 results
-│       ├── iteration_level_scheduling.py   # admit, decode, evict loop + traffic generator
-│       ├── test_admit_evict.py             # shape and padding checks at every step
-│       ├── compare.py                      # Lab 4 static batching vs continuous, metrics
-│       ├── sweep.py                        # sweep length spread, save numbers and plot
-│       └── results/                        # sweep plots and JSON for M1 and T4
+│   ├── 05-continuous-scheduler/
+│   │   ├── README.md                       # how the scheduler works, M1 and T4 results
+│   │   ├── iteration_level_scheduling.py   # admit, decode, evict loop + traffic generator
+│   │   ├── test_admit_evict.py             # shape and padding checks at every step
+│   │   ├── compare.py                      # Lab 4 static batching vs continuous, metrics
+│   │   ├── sweep.py                        # sweep length spread, save numbers and plot
+│   │   └── results/                        # sweep plots and JSON for M1 and T4
+│   └── 06-metrics-harness/
+│       ├── README.md                       # harness, SLA, rate sweep, sweet spot
+│       ├── metrics.py                      # timed wrappers, traces, percentiles, SLA and goodput
+│       ├── test_harness.py                 # the harness doesn't change Lab 5's tokens or timing
+│       ├── test_goodput.py                 # SLA check and goodput on made up requests
+│       ├── sweep.py                        # sweep the request rate, throughput vs goodput plot
+│       ├── kaggle_t4.ipynb                 # runs the whole lab on a Kaggle T4
+│       └── results/                        # traces, sweep JSON and plots for M1 and T4
 ├── docs/                            # course plan and reference material
 └── requirements.txt
 ```
@@ -145,6 +172,10 @@ python labs/04-throughput-curve/sweep.py
 python labs/05-continuous-scheduler/test_admit_evict.py
 python labs/05-continuous-scheduler/compare.py
 python labs/05-continuous-scheduler/sweep.py
+python labs/06-metrics-harness/test_harness.py
+python labs/06-metrics-harness/test_goodput.py
+python labs/06-metrics-harness/metrics.py
+python labs/06-metrics-harness/sweep.py
 ```
 
-Runs on Apple Silicon (MPS) and falls back to CPU otherwise. `measure_bandwidth.py`, Lab 4's `batching.py` and all of Lab 5 also run on CUDA (the T4 numbers came from Kaggle).
+Runs on Apple Silicon (MPS) and falls back to CPU otherwise. `measure_bandwidth.py`, Lab 4's `batching.py` and all of Labs 5 and 6 also run on CUDA (the T4 numbers came from Kaggle).
