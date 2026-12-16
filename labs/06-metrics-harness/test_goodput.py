@@ -1,7 +1,7 @@
 """
 Test the SLA check and goodput on small made up requests where we know the answer.
 
-Four checks:
+They check forFour :
 -meets_sla passes and fails the right requests, edges included
 -goodput on four requests matches the number worked out by hand
 -start drops the warm up tokens and requests

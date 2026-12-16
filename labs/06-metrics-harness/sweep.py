@@ -10,7 +10,8 @@ device=ils.device.type
 
 #Rates below, around and well past what each GPU can serve
 #The T4 does about 1,300 tok/s, so 13 req/s of 100 tokens fills it. The M1 fills at about 4
-RATES={"cuda": [4, 8, 12, 14, 16, 20, 28, 40], "mps": [1, 2, 3, 4, 6, 8, 12]}
+#The rates are packed close around that point, so the sweet spot lands on a rate we actually ran
+RATES={"cuda": [4, 8, 10, 12, 13, 14, 15, 16, 20, 28, 40], "mps": [1, 2, 3, 4, 6, 8, 12]}
 #Same rule as metrics.py (10x a bare prefill, about 2x the light load TPOT)
 #The M1 one is only there so the code can be tried locally, the real numbers come from the T4
 SLA={"cuda": (m.SLA_TTFT, m.SLA_TPOT), "mps": (0.200, 0.050)}
@@ -69,6 +70,11 @@ def analyze(data: dict, ttft_max: float, tpot_max: float, start: float):
     return rows
 
 
+#The rate with the most goodput. Past it more traffic only adds requests that miss the SLA
+def sweet_spot(rows: list):
+    return max(rows, key=lambda r: r["goodput"])
+
+
 def print_table(rows: list, ttft_max: float, tpot_max: float):
     print(f"\nSLA TTFT < {ttft_max*1e3:.0f} ms and TPOT < {tpot_max*1e3:.0f} ms")
     print(f"{'rate':>5} {'offered':>9} {'throughput':>11} {'goodput':>9} {'pass':>6} {'p95 TTFT':>10} {'p95 TPOT':>10}")
@@ -76,6 +82,8 @@ def print_table(rows: list, ttft_max: float, tpot_max: float):
     for r in rows:
         print(f"{r['rate']:>5} {r['offered']:>9.0f} {r['throughput']:>11.0f} {r['goodput']:>9.0f} {r['pass']:>6.0%} "
               f"{r['ttft_p95']*1e3:>10.0f} {r['tpot_p95']*1e3:>10.1f}")
+    best=sweet_spot(rows)
+    print(f"sweet spot: {best['rate']:g} req/s, goodput {best['goodput']:.0f} tok/s, {best['pass']:.0%} of requests pass")
 
 
 def plot(rows: list, data: dict, ttft_max: float, tpot_max: float, png_path: Path):
@@ -91,7 +99,10 @@ def plot(rows: list, data: dict, ttft_max: float, tpot_max: float, png_path: Pat
     ax.plot(x, [r["goodput"] for r in rows], color=orange, marker="s", linewidth=2, markersize=7)
     top=max(r["throughput"] for r in rows)*1.4
     ax.set_ylim(0, top)
-    ax.set_title("Throughput vs goodput", loc="left")
+    #The label goes in the title, since the lines crowd the space next to the peak
+    best=sweet_spot(rows)
+    ax.axvline(best["rate"], color=gray, linestyle=":", linewidth=1.5)
+    ax.set_title(f"Throughput vs goodput (sweet spot {best['rate']:g} req/s, {best['goodput']:.0f} tok/s)", loc="left")
     ax.set_ylabel("tokens / sec")
     #The lines are named at their ends, so there is no legend on this panel
     ax.annotate("throughput", (x[-1], rows[-1]["throughput"]), xytext=(6, 0), textcoords="offset points",
@@ -100,8 +111,9 @@ def plot(rows: list, data: dict, ttft_max: float, tpot_max: float, png_path: Pat
                 va="center", fontsize=9, color="#333333")
     #The offered line runs off the top, so it gets named at the last point still inside
     last=max(i for i, r in enumerate(rows) if r["offered"]<=top)
-    ax.annotate("offered load", (x[last], rows[last]["offered"]), xytext=(-8, 0), textcoords="offset points",
-                ha="right", va="center", fontsize=9, color="#666666")
+    #Below and right of that point the line is already above the text, so nothing crosses it
+    ax.annotate("offered load", (x[last], rows[last]["offered"]), xytext=(8, -4), textcoords="offset points",
+                ha="left", va="top", fontsize=9, color="#666666")
 
     #TTFT goes from milliseconds to seconds once the queue builds, so a log scale keeps both readable
     panels=[(axes[1], "ttft_p95", ttft_max, "p95 time to first token", True),
